@@ -1,0 +1,81 @@
+import { tool } from "ai";
+import { z } from "zod";
+import type { V3 } from "../../v3";
+import type { Action } from "../../types/public/methods";
+import type { Variables } from "../../types/public/agent";
+import { toActVariables } from "../utils/variables";
+
+export const fillFormTool = (
+  v3: V3,
+  executionModel?: string,
+  variables?: Variables,
+) => {
+  const actVariables = toActVariables(variables);
+  const hasVariables = variables && Object.keys(variables).length > 0;
+  const valueDescription = hasVariables
+    ? `Text to type into the target. Use %variableName% to substitute a variable value. Available: ${Object.keys(variables).join(", ")}`
+    : "Text to type into the target";
+
+  return tool({
+    description: `📝 FORM FILL - MULTI-FIELD INPUT TOOL\nFor any form with 2+ inputs/textareas. Faster than individual typing.`,
+    inputSchema: z.object({
+      fields: z
+        .array(
+          z.object({
+            action: z
+              .string()
+              .describe(
+                'Description of typing action, e.g. "type foo into the email field"',
+              ),
+            value: z.string().describe(valueDescription),
+          }),
+        )
+        .min(1, "Provide at least one field to fill"),
+    }),
+    execute: async ({ fields }) => {
+      v3.logger({
+        category: "agent",
+        message: `Agent calling tool: fillForm`,
+        level: 1,
+        auxiliary: {
+          arguments: {
+            value: JSON.stringify(fields),
+            type: "object",
+          },
+        },
+      });
+      const instruction = `Return observation results for the following actions: ${fields
+        .map((f) => f.action)
+        .join(", ")}`;
+
+      const observeOptions = executionModel
+        ? { model: executionModel }
+        : undefined;
+      const observeResults = await v3.observe(instruction, observeOptions);
+
+      const completed = [] as unknown[];
+      const replayableActions: Action[] = [];
+      for (const res of observeResults) {
+        const actOptions = actVariables
+          ? { variables: actVariables }
+          : undefined;
+        const actResult = await v3.act(res, actOptions);
+        completed.push(actResult);
+        if (Array.isArray(actResult.actions)) {
+          replayableActions.push(...(actResult.actions as Action[]));
+        }
+      }
+      v3.recordAgentReplayStep({
+        type: "fillForm",
+        fields,
+        observeResults,
+        actions: replayableActions,
+      });
+      return {
+        success: true,
+        actions: completed,
+        playwrightArguments: replayableActions,
+      };
+    },
+  });
+};
